@@ -1,0 +1,46 @@
+{
+  "timestamp": "2026-04-11T23:57:11.766446",
+  "stock_code": "2330",
+  "training_config": {
+    "epochs": 150,
+    "batch_size": 32,
+    "train_size": 742,
+    "val_size": 159,
+    "test_size": 160
+  },
+  "results": [
+    {
+      "Model": "GRU",
+      "MSE": 52492.45280626326,
+      "RMSE": 229.11231482891367,
+      "MAE": 193.86678848266604,
+      "MAPE": 11.81898462242426,
+      "R²": 0.16381350044370402
+    },
+    {
+      "Model": "LSTM",
+      "MSE": 144451.98244064086,
+      "RMSE": 380.0683917936887,
+      "MAE": 324.6814631652832,
+      "MAPE": 19.787314564621152,
+      "R²": -1.3010697937246096
+    },
+    {
+      "Model": "TRANSFORMER",
+      "MSE": 258053.80342678362,
+      "RMSE": 507.98996390360276,
+      "MAE": 451.3419080352783,
+      "MAPE": 27.944567448516533,
+      "R²": -3.110707255022464
+    }
+  ],
+  "prediction_outputs": {
+    "predictions": [
+      "lstm_predictions.npy",
+      "gru_predictions.npy",
+      "transformer_predictions.npy"
+    ],
+    "y_test": "y_test.npy",
+    "visualizations_dir": "visualizations"
+  }
+}

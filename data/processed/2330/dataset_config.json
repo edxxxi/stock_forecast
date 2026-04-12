@@ -1,0 +1,32 @@
+{
+  "feature_names": [
+    "Open",
+    "High",
+    "Low",
+    "Close",
+    "Volume",
+    "MA_5",
+    "MA_10",
+    "MA_20",
+    "MA_60",
+    "EMA_12",
+    "EMA_26",
+    "RSI",
+    "MACD",
+    "MACD_Signal",
+    "MACD_Hist",
+    "BB_Upper",
+    "BB_Middle",
+    "BB_Lower",
+    "BB_Width",
+    "K",
+    "D",
+    "Volume_MA_5",
+    "Volume_MA_20",
+    "Volume_Ratio",
+    "OBV"
+  ],
+  "sequence_length": 90,
+  "prediction_days": 5,
+  "n_features": 25
+}

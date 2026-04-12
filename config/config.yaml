@@ -1,0 +1,80 @@
+# 模型配置
+model:
+  lstm:
+    units: [128, 64]
+    dropout: 0.2
+    recurrent_dropout: 0.0
+    learning_rate: 0.001
+    epochs: 100
+    batch_size: 32
+  
+  gru:
+    units: [256,128]
+    dropout: 0.05
+    recurrent_dropout: 0.0
+    learning_rate: 0.0005
+    epochs: 100
+    batch_size: 16
+  
+  transformer:
+    d_model: 128
+    num_heads: 8
+    num_layers: 4
+    dropout: 0.1
+    learning_rate: 0.0001
+    epochs: 100
+    batch_size: 32
+
+# 資料配置
+data:
+  sequence_length: 90  # 使用過去90天的資料
+  prediction_days: 5  # 預測未來5天
+  train_split: 0.7
+  val_split: 0.15
+  test_split: 0.15
+  
+# 技術指標配置
+technical_indicators:
+  ma_periods: [5, 10, 20, 60]  # 移動平均週期
+  ema_periods: [12, 26]  # 指數移動平均週期
+  rsi_period: 14  # RSI週期
+  macd:
+    fast_period: 12
+    slow_period: 26
+    signal_period: 9
+  bollinger_bands:
+    period: 20
+    std: 2
+  kd:
+    k_period: 9
+    d_period: 3
+
+# 資料來源配置
+data_source:
+  provider: "yfinance"  # 可選: yfinance, twse_api
+  market: "TW"  # 台灣市場
+  
+# 路徑配置
+paths:
+  raw_data: "data/raw"
+  processed_data: "data/processed"
+  features_data: "data/features"
+  models: "models"
+  logs: "logs"
+
+# 訓練配置
+training:
+  seed: 42
+  early_stopping:
+    patience: 15
+    min_delta: 0.0001
+  reduce_lr:
+    patience: 10
+    factor: 0.5
+    min_lr: 0.00001
+  
+# Streamlit 配置
+streamlit:
+  page_title: "台灣股市預測系統"
+  page_icon: "📈"
+  layout: "wide"
