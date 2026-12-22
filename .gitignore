@@ -49,9 +49,12 @@ models/*.pth
 models/*.pt
 models/*.ckpt
 
-# Logs
+# Logs & Reports
 logs/
 *.log
+reports/*.csv
+reports/*.html
+reports/*.png
 
 # IDE
 .vscode/

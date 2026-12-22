@@ -1,43 +1,56 @@
-# 模型配置
-model:
-  lstm:
-    units: [128, 64]
-    dropout: 0.2
-    recurrent_dropout: 0.0
-    learning_rate: 0.001
-    epochs: 100
-    batch_size: 32
-  
-  gru:
-    units: [256,128]
-    dropout: 0.05
-    recurrent_dropout: 0.0
-    learning_rate: 0.0005
-    epochs: 100
-    batch_size: 16
-  
-  transformer:
-    d_model: 128
-    num_heads: 8
-    num_layers: 4
-    dropout: 0.1
-    learning_rate: 0.0001
-    epochs: 100
-    batch_size: 32
+# 策略研究主配置
+target:
+  symbol: "2409.TW"
+  name: "友達"
+  market: "TW"
+  period: "10y"  # 可改為 start_date / end_date
 
-# 資料配置
+# 外部輔助資產
+# shift_days: 0 表示同為台股時區；1 表示美股/跨時區，嚴格取 < T 日最新收盤避免未來函數
+auxiliary_assets:
+  - symbol: "3481.TW"
+    alias: "innolux"
+    shift_days: 0
+  - symbol: "6116.TW"
+    alias: "hannstar"
+    shift_days: 0
+  - symbol: "^TWII"
+    alias: "twii"
+    shift_days: 0
+  - symbol: "^SOX"
+    alias: "sox"
+    shift_days: 1
+  - symbol: "^IXIC"
+    alias: "nasdaq"
+    shift_days: 1
+  - symbol: "TWD=X"
+    alias: "usdtwd"
+    shift_days: 1
+
+# 台股回測引擎配置
+backtest:
+  initial_capital: 1000000.0
+  commission_rate: 0.001425     # 券商牌告手續費 0.1425%
+  commission_discount: 0.6      # 電子下單折扣（例如 6 折 = 0.6）
+  min_commission: 20.0          # 單筆最低手續費（元）
+  tax_rate: 0.003               # 台股賣出證交稅 0.3%
+  slippage_rate: 0.0005         # 單邊滑價估計 0.05%
+  lot_size: 1000                # 1 張 = 1000 股（設 1 可模擬零股）
+  execution_price: "next_open"  # T 日收盤訊號 -> T+1 開盤成交
+
+# 資料與研究週期配置
 data:
-  sequence_length: 90  # 使用過去90天的資料
-  prediction_days: 5  # 預測未來5天
+  horizon_days: 10              # 中短期預設觀察/預測天數（交易日）
+  sequence_length: 60
   train_split: 0.7
   val_split: 0.15
   test_split: 0.15
-  
+
 # 技術指標配置
 technical_indicators:
-  ma_periods: [5, 10, 20, 60]  # 移動平均週期
-  ema_periods: [12, 26]  # 指數移動平均週期
-  rsi_period: 14  # RSI週期
+  ma_periods: [5, 10, 20, 60]
+  ema_periods: [12, 26]
+  rsi_period: 14
   macd:
     fast_period: 12
     slow_period: 26
@@ -49,20 +62,16 @@ technical_indicators:
     k_period: 9
     d_period: 3
 
-# 資料來源配置
-data_source:
-  provider: "yfinance"  # 可選: yfinance, twse_api
-  market: "TW"  # 台灣市場
-  
 # 路徑配置
 paths:
   raw_data: "data/raw"
   processed_data: "data/processed"
   features_data: "data/features"
   models: "models"
+  reports: "reports"
   logs: "logs"
 
-# 訓練配置
+# 訓練與實驗配置
 training:
   seed: 42
   early_stopping:

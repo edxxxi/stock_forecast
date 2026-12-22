@@ -1,19 +1,21 @@
 """
-模型定義與訓練模組
-Model Definition and Training Module
+模型定義與驗證模組
+Models & Walk-Forward Validation Module
+
+註：深度學習模型（lstm.py, gru.py, transformer.py）採延遲匯入，
+避免執行 scikit-learn 策略研究時觸發 TensorFlow 初始化開銷。
 """
 
-from .base_model import BaseModel
-from .lstm import LSTMModel, train_lstm_model
-from .gru import GRUModel, train_gru_model
-from .transformer import TransformerModel, train_transformer_model
+from .walk_forward import (
+    WalkForwardResult,
+    WalkForwardValidator,
+    make_model_factory,
+    probabilities_to_signals,
+)
 
 __all__ = [
-    'BaseModel',
-    'LSTMModel',
-    'train_lstm_model',
-    'GRUModel',
-    'train_gru_model',
-    'TransformerModel',
-    'train_transformer_model',
+    "WalkForwardResult",
+    "WalkForwardValidator",
+    "make_model_factory",
+    "probabilities_to_signals",
 ]
