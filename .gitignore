@@ -35,13 +35,16 @@ env/
 # Data files
 data/raw/*.csv
 data/processed/*.csv
+data/processed/**/*.npy
 data/features/*.csv
 *.pkl
 *.pickle
 
 # Models
 models/*.h5
+models/**/*.h5
 models/*.keras
+models/**/*.keras
 models/*.pth
 models/*.pt
 models/*.ckpt
@@ -64,6 +67,3 @@ Thumbs.db
 # Config with sensitive data
 config/secrets.yaml
 config/api_keys.yaml
-
-# Streamlit
-.streamlit/secrets.toml

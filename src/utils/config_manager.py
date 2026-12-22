@@ -84,10 +84,6 @@ class ConfigManager:
     def get_training_config(self) -> Dict[str, Any]:
         """獲取訓練配置"""
         return self.get('training', {})
-    
-    def get_streamlit_config(self) -> Dict[str, Any]:
-        """獲取 Streamlit 配置"""
-        return self.get('streamlit', {})
 
 
 # 創建全局配置實例
