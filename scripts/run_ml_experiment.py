@@ -29,8 +29,9 @@ from src.backtest import (
 )
 from src.data import MarketDataCollector, collect_from_config
 from src.features import build_forward_target, build_strategy_features
-from src.models import WalkForwardValidator, probabilities_to_signals
+from src.models import DelayedOnlineValidator, WalkForwardValidator, probabilities_to_signals
 from src.utils.config_manager import get_config
+from src.utils.experiment_tracker import save_experiment_artifacts
 
 
 def _symbol_to_alias(symbol: str) -> str:
@@ -51,6 +52,7 @@ def _build_auxiliary_list(peers: List[str]) -> List[Dict]:
 
 
 def run_for_horizon(
+    symbol: str,
     feat_df: pd.DataFrame,
     feature_cols: List[str],
     horizon_days: int,
@@ -62,6 +64,10 @@ def run_for_horizon(
     test_step_days: int,
     seed: int,
     bt_config: BacktestConfig,
+    reports_dir: str,
+    feature_set: str = "core",
+    save_artifacts: bool = True,
+    tag: str = None,
 ) -> pd.DataFrame:
     """針對單一預測週期（如 10 日或 20 日）執行 Walk-Forward 驗證與 OOS 回測。"""
     y, fwd_ret = build_forward_target(
@@ -77,17 +83,32 @@ def run_for_horizon(
         seed=seed,
         compute_importance=True,
     )
+    online_validator = DelayedOnlineValidator(
+        min_train_days=min_train_days,
+        horizon_days=horizon_days,
+        seed=seed,
+    )
 
+    online_model_set = {"online_sgd", "online_decay"}
     base_models = [m for m in model_names if m != "ensemble"]
     wf_results = {}
     for m_name in base_models:
-        wf_results[m_name] = validator.evaluate(
-            df=feat_df,
-            feature_cols=feature_cols,
-            y=y,
-            fwd_returns=fwd_ret,
-            model_name=m_name,
-        )
+        if m_name.lower() in online_model_set:
+            wf_results[m_name] = online_validator.evaluate(
+                df=feat_df,
+                feature_cols=feature_cols,
+                y=y,
+                fwd_returns=fwd_ret,
+                model_name=m_name,
+            )
+        else:
+            wf_results[m_name] = validator.evaluate(
+                df=feat_df,
+                feature_cols=feature_cols,
+                y=y,
+                fwd_returns=fwd_ret,
+                model_name=m_name,
+            )
 
     # 計算共同的樣本外（OOS）回測區間
     oos_masks = [res.oos_probabilities.notna() for res in wf_results.values()]
@@ -135,6 +156,7 @@ def run_for_horizon(
 
     if "ensemble" in model_names and len(oos_proba_map) >= 2:
         ens_proba = pd.concat(oos_proba_map.values(), axis=1).mean(axis=1)
+        oos_proba_map["ensemble"] = ens_proba
         ens_sig = probabilities_to_signals(
             ens_proba,
             entry_threshold=entry_threshold,
@@ -161,6 +183,33 @@ def run_for_horizon(
                 print(f"  {fname:<24} {val:+.5f}")
             break
 
+    # 4. 實驗成果完整落地存檔
+    if save_artifacts:
+        run_dir = save_experiment_artifacts(
+            base_dir=reports_dir,
+            symbol=symbol,
+            horizon_days=horizon_days,
+            feature_cols=feature_cols,
+            params={
+                "feature_set": feature_set,
+                "models": model_names,
+                "entry_threshold": entry_threshold,
+                "exit_threshold": exit_threshold,
+                "return_threshold": return_threshold,
+                "min_train_days": min_train_days,
+                "test_step_days": test_step_days,
+                "seed": seed,
+            },
+            oos_df=oos_df,
+            oos_proba_map=oos_proba_map,
+            wf_results=wf_results,
+            bt_results=bt_results,
+            summary_df=summary_df,
+            tag=tag,
+        )
+        print(f"\n實驗成果已完整存檔至: {run_dir}")
+        print(f"實驗總索引表已更新: {os.path.join(reports_dir, 'experiments', 'index.csv')}")
+
     return summary_df
 
 
@@ -173,14 +222,23 @@ def main():
     parser.add_argument(
         "--models",
         nargs="+",
-        default=["logistic", "hgb", "rf", "ensemble"],
-        help="要比較的模型（可選: logistic hgb rf lightgbm ensemble）",
+        default=["logistic", "online_sgd", "online_decay", "hgb", "rf", "ensemble"],
+        help="要比較的模型（可選: logistic online_sgd online_decay tabpfn hgb rf lightgbm ensemble）",
+    )
+    parser.add_argument(
+        "--feature-set",
+        type=str,
+        default="core",
+        choices=["core", "full"],
+        help="特徵組（core=11欄去共線核心因子, full=完整特徵組，預設 core）",
     )
     parser.add_argument("--entry-th", type=float, default=0.55, help="進場機率門檻（預設 0.55）")
     parser.add_argument("--exit-th", type=float, default=0.45, help="出場機率門檻（預設 0.45）")
     parser.add_argument("--ret-th", type=float, default=0.0, help="正類報酬門檻（預設 0.0）")
     parser.add_argument("--min-train-days", type=int, default=756, help="初始最短訓練交易日數（預設 756 ≈ 3 年）")
     parser.add_argument("--test-step-days", type=int, default=126, help="每次滾動測試交易日數（預設 126 ≈ 半年）")
+    parser.add_argument("--tag", type=str, default=None, help="實驗標籤名稱（例如 core_12feat）")
+    parser.add_argument("--no-save", action="store_true", help="不儲存實驗目錄與模型檔（僅印出結果）")
     parser.add_argument("--refresh", action="store_true", help="強制重新下載最新市場資料")
     args = parser.parse_args()
 
@@ -206,17 +264,21 @@ def main():
             force_refresh=args.refresh,
         )
 
-    feat_df, feature_cols = build_strategy_features(market_df)
-    print(f"=== 目標標的: {symbol} | 總交易日: {len(feat_df)} | 特徵數: {len(feature_cols)} ===")
+    feat_df, feature_cols = build_strategy_features(market_df, feature_set=args.feature_set)
+    print(
+        f"=== 目標標的: {symbol} | 特徵組: {args.feature_set} ({len(feature_cols)} 欄) "
+        f"| 總交易日: {len(feat_df)} ==="
+    )
+    print(f"特徵清單: {feature_cols}")
 
     bt_config = BacktestConfig.from_yaml()
     seed = int(get_config("training.seed", 42))
     reports_dir = get_config("paths.reports", "reports")
     os.makedirs(reports_dir, exist_ok=True)
 
-    safe_sym = re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
     for h in args.horizons:
-        summary_df = run_for_horizon(
+        run_for_horizon(
+            symbol=symbol,
             feat_df=feat_df,
             feature_cols=feature_cols,
             horizon_days=h,
@@ -228,10 +290,11 @@ def main():
             test_step_days=args.test_step_days,
             seed=seed,
             bt_config=bt_config,
+            reports_dir=reports_dir,
+            feature_set=args.feature_set,
+            save_artifacts=not args.no_save,
+            tag=args.tag,
         )
-        out_path = os.path.join(reports_dir, f"ml_oos_{safe_sym}_{h}d.csv")
-        summary_df.to_csv(out_path, index=False, encoding="utf-8-sig")
-        print(f"報表已儲存: {out_path}")
 
 
 if __name__ == "__main__":

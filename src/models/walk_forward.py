@@ -11,6 +11,7 @@ Walk-Forward Validation & ML Models for Strategy Research
 4. 提供雙門檻滯後（Hysteresis）訊號轉換器，將模型機率轉為低換手率交易訊號。
 """
 from dataclasses import dataclass
+import os
 from typing import Callable, Dict, List, Optional
 
 import numpy as np
@@ -94,7 +95,73 @@ def make_model_factory(model_name: str, seed: int = 42) -> Callable[[], object]:
             verbose=-1,
         )
 
-    raise ValueError(f"不支援的模型名稱: {model_name}（可用: logistic, hgb, rf, lightgbm）")
+    if name == "tabpfn":
+        return lambda: _TabPFNWindowWrapper(
+            max_context_rows=1000,
+            n_estimators=4,
+            seed=seed,
+        )
+
+    raise ValueError(
+        f"不支援的模型名稱: {model_name}（可用: logistic, hgb, rf, lightgbm, tabpfn）"
+    )
+
+
+class _TabPFNWindowWrapper:
+    """
+    TabPFN (Tabular Foundation Model) 封裝器：
+    1. 將 skrub / tabpfn 模型快取導向專案內 data/cache/。
+    2. 限制 In-Context 訓練視窗為最近 max_context_rows 筆（預設 1000 ≈ 4 年），
+       兼顧 CPU 推論速度與市場景氣時效性。
+    """
+
+    def __init__(
+        self,
+        max_context_rows: int = 1000,
+        n_estimators: int = 4,
+        seed: int = 42,
+    ):
+        self.max_context_rows = max_context_rows
+        self.n_estimators = n_estimators
+        self.seed = seed
+        self.imputer = SimpleImputer(strategy="median")
+        self.model = None
+
+    def fit(self, X, y):
+        cache_root = os.path.abspath(os.path.join("data", "cache"))
+        os.environ.setdefault("SKRUB_DATA_DIRECTORY", os.path.join(cache_root, "skrub"))
+        os.environ.setdefault("TABPFN_MODEL_CACHE_DIR", os.path.join(cache_root, "tabpfn"))
+        os.makedirs(os.environ["SKRUB_DATA_DIRECTORY"], exist_ok=True)
+        os.makedirs(os.environ["TABPFN_MODEL_CACHE_DIR"], exist_ok=True)
+
+        try:
+            from tabpfn import TabPFNClassifier
+            from tabpfn.constants import ModelVersion
+        except ImportError as exc:
+            raise ImportError("尚未安裝 tabpfn，請先執行: pip install tabpfn") from exc
+
+        X_arr = np.asarray(X, dtype=float)
+        y_arr = np.asarray(y, dtype=int)
+        if len(X_arr) > self.max_context_rows:
+            X_arr = X_arr[-self.max_context_rows :]
+            y_arr = y_arr[-self.max_context_rows :]
+
+        X_imp = self.imputer.fit_transform(X_arr)
+        self.model = TabPFNClassifier.create_default_for_version(
+            ModelVersion.V2,
+            n_estimators=self.n_estimators,
+            device="auto",
+            balance_probabilities=True,
+            ignore_pretraining_limits=True,
+            random_state=self.seed,
+            show_progress_bar=False,
+        )
+        self.model.fit(X_imp, y_arr)
+        return self
+
+    def predict_proba(self, X):
+        X_imp = self.imputer.transform(np.asarray(X, dtype=float))
+        return self.model.predict_proba(X_imp)
 
 
 @dataclass
@@ -106,6 +173,7 @@ class WalkForwardResult:
     oos_metrics: Dict[str, float]
     feature_importance: pd.Series
     n_folds: int
+    latest_model: Optional[object] = None
 
 
 class WalkForwardValidator:
@@ -149,6 +217,7 @@ class WalkForwardValidator:
         n = len(df)
         oos_proba = pd.Series(np.nan, index=df.index, dtype=float)
         n_folds = 0
+        latest_fitted_model = None
         last_model = None
         last_test_X = None
         last_test_y = None
@@ -181,6 +250,7 @@ class WalkForwardValidator:
             model.fit(X_train, y_train)
             probs = model.predict_proba(X_test)[:, 1]
             oos_proba.loc[test_idx] = probs
+            latest_fitted_model = model
 
             n_folds += 1
             test_y_valid = y.loc[test_idx].notna()
@@ -215,8 +285,14 @@ class WalkForwardValidator:
         }
 
         # 計算特徵重要性（最後一個有效 OOS fold 的 Permutation Importance，避免訓練集偏誤）
+        # TabPFN 在 CPU 上做 55 次重複推論較慢，預設跳過 permutation importance
         feat_imp = pd.Series(dtype=float)
-        if self.compute_importance and last_model is not None and last_test_X is not None:
+        if (
+            self.compute_importance
+            and model_name.lower() != "tabpfn"
+            and last_model is not None
+            and last_test_X is not None
+        ):
             perm = permutation_importance(
                 last_model,
                 last_test_X,
@@ -233,6 +309,7 @@ class WalkForwardValidator:
             oos_metrics=oos_metrics,
             feature_importance=feat_imp,
             n_folds=n_folds,
+            latest_model=latest_fitted_model,
         )
 
 

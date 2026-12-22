@@ -22,7 +22,13 @@ def _rolling_zscore(series: pd.Series, window: int = 60) -> pd.Series:
     return (series - mean) / std.replace(0.0, np.nan)
 
 
-def build_strategy_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
+MACRO_ALIASES = {"twii", "sox", "nasdaq", "usdtwd"}
+
+
+def build_strategy_features(
+    df: pd.DataFrame,
+    feature_set: str = "full",
+) -> Tuple[pd.DataFrame, List[str]]:
     """
     從對齊後的市場資料建立通用中短期量化特徵。
 
@@ -30,6 +36,9 @@ def build_strategy_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
         df: MarketDataCollector.build_aligned_dataset 產出的 DataFrame，
             至少含 ['Date', 'Open', 'High', 'Low', 'Close', 'Volume']，
             以及任意數量的 '{alias}_close' 輔助資產欄位。
+        feature_set:
+            - 'full': 完整特徵組（約 50 欄）
+            - 'core': 正交去共線核心特徵組（約 11 欄，同業自動聚合為單一相對強弱指標）
 
     Returns:
         (features_df, feature_cols)
@@ -115,10 +124,44 @@ def build_strategy_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
         out[z_col] = _rolling_zscore(out[rel_col], window=60)
         feature_cols.extend([rel_col, z_col])
 
-    # 將無限大轉為 NaN，避免模型報錯
-    out[feature_cols] = out[feature_cols].replace([np.inf, -np.inf], np.nan)
+    # 聚合所有「非宏觀同業」為單一產業平均相對強弱（適用任意台股類股）
+    peer_rel_cols = [
+        f"rel_{alias}_20d"
+        for alias in aux_aliases
+        if alias not in MACRO_ALIASES and f"rel_{alias}_20d" in out.columns
+    ]
+    if peer_rel_cols:
+        out["rel_peers_20d"] = out[peer_rel_cols].mean(axis=1)
+        out["rel_peers_20d_z60"] = _rolling_zscore(out["rel_peers_20d"], window=60)
 
-    return out, feature_cols
+    if feature_set == "core":
+        core_candidates = [
+            # 1. 自身波段位置與趨勢
+            "drawdown_60d",
+            "dist_ma_60",
+            "rsi_14",
+            # 2. 波動與量能狀態
+            "vol_20d",
+            "vol_ratio_5_20",
+            # 3. 宏觀與資金風向
+            "usdtwd_dist_ma60",
+            "twii_dist_ma60",
+            "sox_mom_20d",
+            # 4. 跨資產相對強弱（正交化）
+            "rel_peers_20d_z60",
+            "rel_twii_20d_z60",
+            "rel_sox_20d_z60",
+        ]
+        selected_cols = [c for c in core_candidates if c in out.columns]
+    elif feature_set == "full":
+        selected_cols = feature_cols
+    else:
+        raise ValueError(f"不支援的 feature_set: {feature_set}（可用: full, core）")
+
+    # 將無限大轉為 NaN，避免模型報錯
+    out[selected_cols] = out[selected_cols].replace([np.inf, -np.inf], np.nan)
+
+    return out, selected_cols
 
 
 def build_forward_target(

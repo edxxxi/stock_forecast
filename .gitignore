@@ -37,6 +37,7 @@ data/raw/*.csv
 data/processed/*.csv
 data/processed/**/*.npy
 data/features/*.csv
+data/cache/
 *.pkl
 *.pickle
 
@@ -55,6 +56,8 @@ logs/
 reports/*.csv
 reports/*.html
 reports/*.png
+reports/experiments/
+*.joblib
 
 # IDE
 .vscode/
