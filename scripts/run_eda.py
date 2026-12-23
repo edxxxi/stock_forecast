@@ -20,50 +20,32 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data import MarketDataCollector, collect_from_config
+from src.data import MarketDataCollector, collect_from_config, resolve_auxiliary_assets
 from src.utils.config_manager import get_config
-
-
-def _symbol_to_alias(symbol: str) -> str:
-    clean = re.sub(r"\.(TW|TWO)$", "", symbol.upper())
-    clean = re.sub(r"[^A-Za-z0-9]", "", clean).lower()
-    return f"peer_{clean}" if clean and clean[0].isdigit() else clean
-
-
-def _build_auxiliary_list(peers: List[str]) -> List[Dict]:
-    """當命令列指定 --peers 時，替換同業清單並保留 config.yaml 中的大盤/國際指數。"""
-    aux_list: List[Dict] = []
-    for p in peers:
-        aux_list.append({"symbol": p, "alias": _symbol_to_alias(p), "shift_days": 0})
-
-    # 保留 config.yaml 裡的大盤 / 美股 / 匯率作為通用宏觀基準
-    for item in get_config("auxiliary_assets", []):
-        sym = item["symbol"]
-        if sym.startswith("^") or sym.endswith("=X"):
-            aux_list.append(item)
-    return aux_list
 
 
 def main():
     parser = argparse.ArgumentParser(description="通用台股中短期量化策略 EDA")
     parser.add_argument("--symbol", type=str, default=None, help="主標的代碼（預設讀 config.yaml，如 2409.TW）")
-    parser.add_argument("--peers", nargs="*", default=None, help="同業股票代碼（如 2609.TW 2615.TW）")
+    parser.add_argument("--sector", type=str, default=None, help="類股 preset（如 panel, memory, shipping, finance）")
+    parser.add_argument("--peers", nargs="*", default=None, help="同業股票代碼（如 2609.TW 2615.TW，優先於 sector）")
     parser.add_argument("--period", type=str, default=None, help="下載區間（預設讀 config.yaml，如 10y）")
     parser.add_argument("--refresh", action="store_true", help="強制重新下載最新資料")
     args = parser.parse_args()
 
     os.chdir(PROJECT_ROOT)
 
-    if args.symbol is None and args.peers is None and args.period is None:
+    if args.symbol is None and args.sector is None and args.peers is None and args.period is None:
         symbol = get_config("target.symbol", "2409.TW")
         df = collect_from_config(force_refresh=args.refresh)
     else:
         symbol = args.symbol or get_config("target.symbol", "2409.TW")
         period = args.period or get_config("target.period", "10y")
-        aux_assets = (
-            _build_auxiliary_list(args.peers)
-            if args.peers is not None
-            else get_config("auxiliary_assets", [])
+        sector = args.sector if args.sector is not None else get_config("target.sector")
+        aux_assets = resolve_auxiliary_assets(
+            target_symbol=symbol,
+            peers=args.peers,
+            sector=sector if args.peers is None else None,
         )
         collector = MarketDataCollector(raw_dir=get_config("paths.raw_data", "data/raw"))
         df = collector.build_aligned_dataset(
@@ -120,6 +102,22 @@ def main():
         rel_col = f"rel_{alias}_20d"
         df[rel_col] = df["target_mom_20d"] - df[f"{alias}_mom_20d"]
         feat_cols.append(rel_col)
+
+    # 若有籌碼面欄位，一併計算其 Rank IC
+    if "foreign_net" in df.columns and "inst_net" in df.columns:
+        vol_avg20 = df["Volume"].rolling(20, min_periods=5).mean().replace(0.0, np.nan)
+        df["foreign_net_5d_vol"] = df["foreign_net"].rolling(5).sum() / (5.0 * vol_avg20)
+        df["foreign_net_20d_vol"] = df["foreign_net"].rolling(20).sum() / (20.0 * vol_avg20)
+        df["trust_net_20d_vol"] = df["trust_net"].rolling(20).sum() / (20.0 * vol_avg20)
+        df["inst_net_5d_vol"] = df["inst_net"].rolling(5).sum() / (5.0 * vol_avg20)
+        feat_cols.extend(
+            ["foreign_net_5d_vol", "foreign_net_20d_vol", "trust_net_20d_vol", "inst_net_5d_vol"]
+        )
+    if "margin_balance" in df.columns and "short_balance" in df.columns:
+        m_bal = df["margin_balance"].replace(0.0, np.nan)
+        df["margin_chg_20d"] = m_bal.pct_change(20, fill_method=None).clip(-0.5, 0.5)
+        df["short_margin_ratio"] = (df["short_balance"] / m_bal).clip(0.0, 1.0)
+        feat_cols.extend(["margin_chg_20d", "short_margin_ratio"])
 
     ic = (
         df[feat_cols + ["fwd_5d", "fwd_10d", "fwd_20d"]]

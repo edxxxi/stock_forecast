@@ -1,19 +1,27 @@
 # 策略研究主配置
+# 換股分析方式（二選一）：
+#   1. 直接修改 target.symbol 與 target.sector（會自動帶入對應類股同業 + 排除自己）
+#   2. 或手動填寫 target.peers（如 ["2609.TW", "2615.TW"]），將覆蓋 sector preset
 target:
   symbol: "2409.TW"
   name: "友達"
+  sector: "panel"      # 可選: panel, memory, shipping, finance, ai_server（或留空只用宏觀）
+  peers: []            # 留空則自動依 sector 帶入同業；填值則優先使用此清單
   market: "TW"
-  period: "10y"  # 可改為 start_date / end_date
+  period: "10y"        # 可改為 start_date / end_date
+  include_chips: true  # 自動抓取 FinMind 三大法人與融資融券籌碼資料
 
-# 外部輔助資產
+# 類股同業清單預設（會自動排除與 target.symbol 相同的代碼）
+sector_presets:
+  panel: ["2409.TW", "3481.TW", "6116.TW"]
+  memory: ["2344.TW", "2408.TW", "2337.TW"]
+  shipping: ["2603.TW", "2609.TW", "2615.TW"]
+  finance: ["2881.TW", "2882.TW", "2891.TW"]
+  ai_server: ["2382.TW", "3231.TW", "2356.TW"]
+
+# 通用宏觀與跨市場資產（所有台股皆共用）
 # shift_days: 0 表示同為台股時區；1 表示美股/跨時區，嚴格取 < T 日最新收盤避免未來函數
-auxiliary_assets:
-  - symbol: "3481.TW"
-    alias: "innolux"
-    shift_days: 0
-  - symbol: "6116.TW"
-    alias: "hannstar"
-    shift_days: 0
+macro_assets:
   - symbol: "^TWII"
     alias: "twii"
     shift_days: 0
@@ -37,10 +45,13 @@ backtest:
   slippage_rate: 0.0005         # 單邊滑價估計 0.05%
   lot_size: 1000                # 1 張 = 1000 股（設 1 可模擬零股）
   execution_price: "next_open"  # T 日收盤訊號 -> T+1 開盤成交
+  stop_loss_pct: null           # 固定停損（如 0.10 = -10%，null 表示不啟用）
+  trailing_stop_pct: null       # 移動停利/停損（如 0.12 = 高點回撤 -12%，null 表示不啟用）
+  trend_hold_ma: null           # 趨勢續抱保護（如 20 = 收盤 > MA20 續抱，null 表示不啟用）
 
 # 資料與研究週期配置
 data:
-  horizon_days: 10              # 中短期預設觀察/預測天數（交易日）
+  horizon_days: 20              # 中短期預設觀察/預測天數（交易日）
   sequence_length: 60
   train_split: 0.7
   val_split: 0.15

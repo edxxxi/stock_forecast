@@ -27,28 +27,11 @@ from src.backtest import (
     buy_and_hold_signal,
     format_comparison_table,
 )
-from src.data import MarketDataCollector, collect_from_config
+from src.data import MarketDataCollector, collect_from_config, resolve_auxiliary_assets
 from src.features import build_forward_target, build_strategy_features
 from src.models import DelayedOnlineValidator, WalkForwardValidator, probabilities_to_signals
 from src.utils.config_manager import get_config
 from src.utils.experiment_tracker import save_experiment_artifacts
-
-
-def _symbol_to_alias(symbol: str) -> str:
-    clean = re.sub(r"\.(TW|TWO)$", "", symbol.upper())
-    clean = re.sub(r"[^A-Za-z0-9]", "", clean).lower()
-    return f"peer_{clean}" if clean and clean[0].isdigit() else clean
-
-
-def _build_auxiliary_list(peers: List[str]) -> List[Dict]:
-    aux_list: List[Dict] = []
-    for p in peers:
-        aux_list.append({"symbol": p, "alias": _symbol_to_alias(p), "shift_days": 0})
-    for item in get_config("auxiliary_assets", []):
-        sym = item["symbol"]
-        if sym.startswith("^") or sym.endswith("=X"):
-            aux_list.append(item)
-    return aux_list
 
 
 def run_for_horizon(
@@ -132,9 +115,20 @@ def run_for_horizon(
         )
 
     # 2. 轉為低換手交易訊號並送入台股回測引擎
+    # Buy & Hold 基準不套用停損/移動停利，確保基準乾淨可比
+    bh_config = BacktestConfig(
+        initial_capital=bt_config.initial_capital,
+        commission_rate=bt_config.commission_rate,
+        commission_discount=bt_config.commission_discount,
+        min_commission=bt_config.min_commission,
+        tax_rate=bt_config.tax_rate,
+        slippage_rate=bt_config.slippage_rate,
+        lot_size=bt_config.lot_size,
+        execution_price=bt_config.execution_price,
+    )
     backtester = TaiwanBacktester(bt_config)
     bt_results = [
-        backtester.run(oos_df, buy_and_hold_signal(oos_df), strategy_name="Buy & Hold (OOS)")
+        TaiwanBacktester(bh_config).run(oos_df, buy_and_hold_signal(oos_df), strategy_name="Buy & Hold (OOS)")
     ]
 
     oos_proba_map = {}
@@ -198,6 +192,9 @@ def run_for_horizon(
                 "return_threshold": return_threshold,
                 "min_train_days": min_train_days,
                 "test_step_days": test_step_days,
+                "stop_loss_pct": bt_config.stop_loss_pct,
+                "trailing_stop_pct": bt_config.trailing_stop_pct,
+                "trend_hold_ma": bt_config.trend_hold_ma,
                 "seed": seed,
             },
             oos_df=oos_df,
@@ -216,7 +213,8 @@ def run_for_horizon(
 def main():
     parser = argparse.ArgumentParser(description="通用台股中短期 ML Walk-Forward 實驗與回測")
     parser.add_argument("--symbol", type=str, default=None, help="主標的代碼（預設讀 config.yaml，即 2409.TW）")
-    parser.add_argument("--peers", nargs="*", default=None, help="同業股票代碼（如 2609.TW 2615.TW）")
+    parser.add_argument("--sector", type=str, default=None, help="類股 preset（如 panel, memory, shipping, finance）")
+    parser.add_argument("--peers", nargs="*", default=None, help="同業股票代碼（如 2609.TW 2615.TW，優先於 sector）")
     parser.add_argument("--period", type=str, default=None, help="下載區間（預設讀 config.yaml，如 10y）")
     parser.add_argument("--horizons", nargs="+", type=int, default=[10, 20], help="預測持有天數列表（預設 10 20）")
     parser.add_argument(
@@ -229,12 +227,15 @@ def main():
         "--feature-set",
         type=str,
         default="core",
-        choices=["core", "full"],
-        help="特徵組（core=11欄去共線核心因子, full=完整特徵組，預設 core）",
+        choices=["core", "core_chips", "full"],
+        help="特徵組（core=11欄純價量[預設], core_chips=13欄含精選籌碼, full=完整特徵組）",
     )
     parser.add_argument("--entry-th", type=float, default=0.55, help="進場機率門檻（預設 0.55）")
     parser.add_argument("--exit-th", type=float, default=0.45, help="出場機率門檻（預設 0.45）")
     parser.add_argument("--ret-th", type=float, default=0.0, help="正類報酬門檻（預設 0.0）")
+    parser.add_argument("--stop-loss", type=float, default=None, help="固定停損比例（如 0.10 表示 -10%）")
+    parser.add_argument("--trailing-stop", type=float, default=None, help="移動停利/停損比例（如 0.12 表示高點回撤 -12%）")
+    parser.add_argument("--trend-hold-ma", type=int, default=None, help="趨勢續抱保護均線（如 20 表示收盤 > MA20 續抱）")
     parser.add_argument("--min-train-days", type=int, default=756, help="初始最短訓練交易日數（預設 756 ≈ 3 年）")
     parser.add_argument("--test-step-days", type=int, default=126, help="每次滾動測試交易日數（預設 126 ≈ 半年）")
     parser.add_argument("--tag", type=str, default=None, help="實驗標籤名稱（例如 core_12feat）")
@@ -244,16 +245,17 @@ def main():
 
     os.chdir(PROJECT_ROOT)
 
-    if args.symbol is None and args.peers is None and args.period is None:
+    if args.symbol is None and args.sector is None and args.peers is None and args.period is None:
         symbol = get_config("target.symbol", "2409.TW")
         market_df = collect_from_config(force_refresh=args.refresh)
     else:
         symbol = args.symbol or get_config("target.symbol", "2409.TW")
         period = args.period or get_config("target.period", "10y")
-        aux_assets = (
-            _build_auxiliary_list(args.peers)
-            if args.peers is not None
-            else get_config("auxiliary_assets", [])
+        sector = args.sector if args.sector is not None else get_config("target.sector")
+        aux_assets = resolve_auxiliary_assets(
+            target_symbol=symbol,
+            peers=args.peers,
+            sector=sector if args.peers is None else None,
         )
         collector = MarketDataCollector(raw_dir=get_config("paths.raw_data", "data/raw"))
         market_df = collector.build_aligned_dataset(
@@ -272,6 +274,12 @@ def main():
     print(f"特徵清單: {feature_cols}")
 
     bt_config = BacktestConfig.from_yaml()
+    if args.stop_loss is not None:
+        bt_config.stop_loss_pct = args.stop_loss
+    if args.trailing_stop is not None:
+        bt_config.trailing_stop_pct = args.trailing_stop
+    if args.trend_hold_ma is not None:
+        bt_config.trend_hold_ma = args.trend_hold_ma
     seed = int(get_config("training.seed", 42))
     reports_dir = get_config("paths.reports", "reports")
     os.makedirs(reports_dir, exist_ok=True)

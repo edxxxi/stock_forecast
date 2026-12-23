@@ -33,10 +33,16 @@ class BacktestConfig:
     slippage_rate: float = 0.0005
     lot_size: int = 1000
     execution_price: str = "next_open"
+    stop_loss_pct: Optional[float] = None      # 固定停損（如 0.10 = 跌破成本 -10% 次日開盤出場）
+    trailing_stop_pct: Optional[float] = None  # 移動停利/停損（如 0.12 = 跌破持倉最高收盤 -12% 出場）
+    trend_hold_ma: Optional[int] = None        # 趨勢續抱保護（如 20 = 收盤 > MA20 時忽略訊號賣出）
 
     @classmethod
     def from_yaml(cls) -> "BacktestConfig":
         cfg = get_config("backtest", {})
+        sl = cfg.get("stop_loss_pct")
+        ts = cfg.get("trailing_stop_pct")
+        th = cfg.get("trend_hold_ma")
         return cls(
             initial_capital=float(cfg.get("initial_capital", 1_000_000.0)),
             commission_rate=float(cfg.get("commission_rate", 0.001425)),
@@ -46,6 +52,9 @@ class BacktestConfig:
             slippage_rate=float(cfg.get("slippage_rate", 0.0005)),
             lot_size=int(cfg.get("lot_size", 1000)),
             execution_price=str(cfg.get("execution_price", "next_open")),
+            stop_loss_pct=float(sl) if sl is not None else None,
+            trailing_stop_pct=float(ts) if ts is not None else None,
+            trend_hold_ma=int(th) if th is not None else None,
         )
 
 
@@ -120,10 +129,17 @@ class TaiwanBacktester:
         sig = pd.Series(signals).reindex(df.index).fillna(0).astype(int).reset_index(drop=True)
         sig = (sig > 0).astype(int)
 
+        trend_ma = None
+        if self.config.trend_hold_ma is not None and self.config.trend_hold_ma > 1:
+            trend_ma = data["Close"].astype(float).rolling(self.config.trend_hold_ma).mean()
+
         cash = float(self.config.initial_capital)
         shares = 0
         entry_info: Optional[Dict] = None
+        peak_close = 0.0
         pending_target: Optional[int] = None
+        pending_reason: str = "signal"
+        stopped_out_cooldown = False
 
         equity_records: List[Dict] = []
         trade_records: List[Dict] = []
@@ -145,6 +161,7 @@ class TaiwanBacktester:
                         buy_fee = self._calc_commission(notional)
                         cash -= notional + buy_fee
                         shares = qty
+                        peak_close = max(exec_price, close_price)
                         entry_info = {
                             "entry_idx": i,
                             "entry_date": date,
@@ -179,13 +196,20 @@ class TaiwanBacktester:
                                 "net_pnl": net_pnl,
                                 "return_pct": ret_pct,
                                 "holding_days": holding_days,
+                                "exit_reason": pending_reason,
                             }
                         )
                     shares = 0
                     entry_info = None
+                    peak_close = 0.0
+                    if pending_reason in ("stop_loss", "trailing_stop"):
+                        stopped_out_cooldown = True
                 pending_target = None
+                pending_reason = "signal"
 
-            # 2. 以當日收盤價計算每日市值（Mark-to-Market）
+            # 2. 以當日收盤價計算每日市值（Mark-to-Market）並更新持倉最高收盤
+            if shares > 0:
+                peak_close = max(peak_close, close_price)
             market_value = shares * close_price
             equity = cash + market_value
             equity_records.append(
@@ -199,11 +223,42 @@ class TaiwanBacktester:
                 }
             )
 
-            # 3. 收盤後依據當日訊號決定明日開盤是否換倉
+            # 3. 收盤後依據風控與訊號決定明日開盤是否換倉
             desired = int(sig.iloc[i])
-            current_pos = 1 if shares > 0 else 0
-            if desired != current_pos:
-                pending_target = desired
+            if desired == 0:
+                # 訊號自然翻空後解除停損冷卻，避免停損隔天又馬上接回
+                stopped_out_cooldown = False
+
+            if shares > 0 and entry_info is not None:
+                # 優先檢查固定停損與移動停利（嚴格收盤觸發、次日開盤成交）
+                hit_sl = (
+                    self.config.stop_loss_pct is not None
+                    and close_price <= entry_info["entry_price"] * (1.0 - self.config.stop_loss_pct)
+                )
+                hit_ts = (
+                    self.config.trailing_stop_pct is not None
+                    and close_price <= peak_close * (1.0 - self.config.trailing_stop_pct)
+                )
+                if hit_sl:
+                    pending_target = 0
+                    pending_reason = "stop_loss"
+                elif hit_ts:
+                    pending_target = 0
+                    pending_reason = "trailing_stop"
+                elif desired == 0:
+                    # 趨勢續抱保護：若收盤仍在均線之上，暫不因機率微降被洗出場
+                    hold_by_trend = (
+                        trend_ma is not None
+                        and pd.notna(trend_ma.iloc[i])
+                        and close_price > float(trend_ma.iloc[i])
+                    )
+                    if not hold_by_trend:
+                        pending_target = 0
+                        pending_reason = "signal"
+            elif shares == 0:
+                if desired == 1 and not stopped_out_cooldown:
+                    pending_target = 1
+                    pending_reason = "signal"
 
         equity_df = pd.DataFrame(equity_records)
         trades_df = pd.DataFrame(trade_records)

@@ -22,6 +22,13 @@ def _rolling_zscore(series: pd.Series, window: int = 60) -> pd.Series:
     return (series - mean) / std.replace(0.0, np.nan)
 
 
+def _rolling_pct_rank(series: pd.Series, window: int = 120) -> pd.Series:
+    """滾動分位數排名映射到 [-1, +1]，抗極端值且免疫長期量級斷層（無未來函數）。"""
+    min_p = max(window // 3, 20)
+    pct = series.rolling(window=window, min_periods=min_p).rank(pct=True)
+    return pct * 2.0 - 1.0
+
+
 MACRO_ALIASES = {"twii", "sox", "nasdaq", "usdtwd"}
 
 
@@ -37,8 +44,9 @@ def build_strategy_features(
             至少含 ['Date', 'Open', 'High', 'Low', 'Close', 'Volume']，
             以及任意數量的 '{alias}_close' 輔助資產欄位。
         feature_set:
-            - 'full': 完整特徵組（約 50 欄）
-            - 'core': 正交去共線核心特徵組（約 11 欄，同業自動聚合為單一相對強弱指標）
+            - 'full': 完整特徵組（含所有衍生特徵與籌碼面）
+            - 'core': 純價量 + 宏觀 + 相對強弱正交核心特徵組（11 欄）
+            - 'core_chips': core 11 欄 + 4 欄去量綱籌碼因子（15 欄）
 
     Returns:
         (features_df, feature_cols)
@@ -134,29 +142,79 @@ def build_strategy_features(
         out["rel_peers_20d"] = out[peer_rel_cols].mean(axis=1)
         out["rel_peers_20d_z60"] = _rolling_zscore(out["rel_peers_20d"], window=60)
 
+    # 4. 台股籌碼面特徵（滾動分位數排名 [-1, +1]，抗 ETF 換股尖峰、減資與量級斷層）
+    chip_cols_added: List[str] = []
+    if "foreign_net" in out.columns and "inst_net" in out.columns:
+        vol_avg20 = volume.rolling(window=20, min_periods=5).mean().replace(0.0, np.nan)
+        # 單日缺值以 0 處理，避免 1 天缺值造成連續 20 天 rolling 變 NaN
+        f_net = pd.to_numeric(out["foreign_net"], errors="coerce").fillna(0.0)
+        t_net = pd.to_numeric(out["trust_net"], errors="coerce").fillna(0.0)
+        i_net = pd.to_numeric(out["inst_net"], errors="coerce").fillna(0.0)
+
+        out["foreign_net_5d_vol"] = f_net.rolling(5, min_periods=3).sum() / (5.0 * vol_avg20)
+        out["foreign_net_20d_vol"] = f_net.rolling(20, min_periods=10).sum() / (20.0 * vol_avg20)
+        out["trust_net_20d_vol"] = t_net.rolling(20, min_periods=10).sum() / (20.0 * vol_avg20)
+        out["inst_net_5d_vol"] = i_net.rolling(5, min_periods=3).sum() / (5.0 * vol_avg20)
+
+        out["foreign_net_20d_rank"] = _rolling_pct_rank(out["foreign_net_20d_vol"], window=120)
+        out["trust_net_20d_rank"] = _rolling_pct_rank(out["trust_net_20d_vol"], window=120)
+        out["inst_net_5d_rank"] = _rolling_pct_rank(out["inst_net_5d_vol"], window=120)
+
+        chip_cols_added.extend(
+            [
+                "foreign_net_5d_vol",
+                "foreign_net_20d_vol",
+                "trust_net_20d_vol",
+                "inst_net_5d_vol",
+                "foreign_net_20d_rank",
+                "trust_net_20d_rank",
+                "inst_net_5d_rank",
+            ]
+        )
+
+    if "margin_balance" in out.columns and "short_balance" in out.columns:
+        m_bal = pd.to_numeric(out["margin_balance"], errors="coerce").replace(0.0, np.nan).ffill()
+        s_bal = pd.to_numeric(out["short_balance"], errors="coerce").ffill()
+        out["margin_chg_20d"] = m_bal.pct_change(20, fill_method=None).clip(-0.5, 0.5)
+        out["short_margin_ratio"] = (s_bal / m_bal).clip(0.0, 1.0)
+        out["margin_chg_20d_rank"] = _rolling_pct_rank(out["margin_chg_20d"], window=120)
+        out["short_margin_rank"] = _rolling_pct_rank(out["short_margin_ratio"], window=120)
+        chip_cols_added.extend(
+            ["margin_chg_20d", "short_margin_ratio", "margin_chg_20d_rank", "short_margin_rank"]
+        )
+
+    feature_cols.extend(chip_cols_added)
+
+    core_candidates = [
+        # 1. 自身波段位置與趨勢
+        "drawdown_60d",
+        "dist_ma_60",
+        "rsi_14",
+        # 2. 波動與量能狀態
+        "vol_20d",
+        "vol_ratio_5_20",
+        # 3. 宏觀與資金風向
+        "usdtwd_dist_ma60",
+        "twii_dist_ma60",
+        "sox_mom_20d",
+        # 4. 跨資產相對強弱（正交化）
+        "rel_peers_20d_z60",
+        "rel_twii_20d_z60",
+        "rel_sox_20d_z60",
+    ]
+    chip_core_candidates = [
+        "trust_net_20d_rank",
+        "inst_net_5d_rank",
+    ]
+
     if feature_set == "core":
-        core_candidates = [
-            # 1. 自身波段位置與趨勢
-            "drawdown_60d",
-            "dist_ma_60",
-            "rsi_14",
-            # 2. 波動與量能狀態
-            "vol_20d",
-            "vol_ratio_5_20",
-            # 3. 宏觀與資金風向
-            "usdtwd_dist_ma60",
-            "twii_dist_ma60",
-            "sox_mom_20d",
-            # 4. 跨資產相對強弱（正交化）
-            "rel_peers_20d_z60",
-            "rel_twii_20d_z60",
-            "rel_sox_20d_z60",
-        ]
         selected_cols = [c for c in core_candidates if c in out.columns]
+    elif feature_set == "core_chips":
+        selected_cols = [c for c in core_candidates + chip_core_candidates if c in out.columns]
     elif feature_set == "full":
         selected_cols = feature_cols
     else:
-        raise ValueError(f"不支援的 feature_set: {feature_set}（可用: full, core）")
+        raise ValueError(f"不支援的 feature_set: {feature_set}（可用: full, core, core_chips）")
 
     # 將無限大轉為 NaN，避免模型報錯
     out[selected_cols] = out[selected_cols].replace([np.inf, -np.inf], np.nan)

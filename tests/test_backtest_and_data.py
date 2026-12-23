@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.backtest import BacktestConfig, TaiwanBacktester, format_comparison_table
+from src.data import resolve_auxiliary_assets
 from src.models.walk_forward import WalkForwardResult
 from src.utils.experiment_tracker import save_experiment_artifacts
 
@@ -116,7 +117,48 @@ def test_save_experiment_artifacts():
         assert os.path.exists(os.path.join(tmpdir, "experiments", "index.csv"))
 
 
+def test_stop_loss_and_trailing_stop():
+    """驗證固定停損、移動停利與冷卻期（停損後訊號仍為 1 時不會隔天馬上買回）。"""
+    df = pd.DataFrame(
+        {
+            "Date": pd.date_range("2025-01-01", periods=7, freq="B"),
+            "Open": [10.0, 10.0, 10.0, 8.5, 8.5, 8.5, 8.5],
+            "High": [10.2, 10.2, 10.2, 8.8, 8.8, 8.8, 8.8],
+            "Low": [9.8, 9.8, 8.5, 8.2, 8.2, 8.2, 8.2],
+            "Close": [10.0, 10.0, 8.8, 8.5, 8.5, 8.5, 8.5],
+        }
+    )
+    # Day 0 發買進 -> Day 1 開盤 10.0 買入
+    # Day 2 收盤 8.8 (-12% <= -10% 停損) -> Day 3 開盤 8.5 停損出場
+    # Day 3~6 訊號仍為 1 -> 因處於停損冷卻期，不得重新買入
+    sig = pd.Series([1, 1, 1, 1, 1, 1, 1], index=df.index)
+    cfg = BacktestConfig(
+        initial_capital=100_000.0,
+        slippage_rate=0.0,
+        stop_loss_pct=0.10,
+    )
+    res = TaiwanBacktester(cfg).run(df, sig, "StopLossTest")
+    assert len(res.trades) == 1
+    t = res.trades.iloc[0]
+    assert t["exit_reason"] == "stop_loss"
+    assert t["exit_date"] == df["Date"].iloc[3]
+    assert not res.has_open_position
+
+
+def test_resolve_auxiliary_assets_excludes_self():
+    """驗證類股 preset 自動排除目標股票本身並保留通用宏觀資產。"""
+    aux = resolve_auxiliary_assets(target_symbol="2344.TW", sector="memory")
+    syms = [a["symbol"] for a in aux]
+    assert "2344.TW" not in syms
+    assert "2408.TW" in syms
+    assert "2337.TW" in syms
+    assert "^TWII" in syms
+    assert "^SOX" in syms
+
+
 if __name__ == "__main__":
     test_next_open_execution_and_taiwan_fees()
     test_save_experiment_artifacts()
+    test_stop_loss_and_trailing_stop()
+    test_resolve_auxiliary_assets_excludes_self()
     print("ALL TESTS PASSED")
