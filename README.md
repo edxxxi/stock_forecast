@@ -34,18 +34,24 @@ stock_forecast/
 │       └── reproducibility.py       # 隨機種子設定
 ├── tests/
 │   └── test_backtest_and_data.py    # 回測、手續費、風控、防呆與存檔單元測試
-├── requirements.txt
+├── pyproject.toml                   # uv 專案依賴與 optional 群組設定
+├── uv.lock                          # 鎖定套件版本（確保跨環境可重現）
 └── README.md
 ```
 
 ---
 
-## 環境安裝
+## 環境安裝（使用 `uv`）
+
+本專案全面使用 [`uv`](https://docs.astral.sh/uv/) 管理虛擬環境（`.venv`）與依賴鎖定檔（`uv.lock`）：
 
 ```bash
-python -m venv venv
-venv\Scripts\activate
-pip install -r requirements.txt
+# 同步核心研究環境（會自動建立 .venv）
+uv sync
+
+# （選配）若要使用 TabPFN (TabFM) 或 LightGBM：
+uv sync --extra tabfm
+uv sync --extra lgbm
 ```
 
 ---
@@ -56,44 +62,44 @@ pip install -r requirements.txt
 
 ```bash
 # 預設讀取 config/config.yaml（2409.TW 友達 + 面板同業 + 宏觀 + 籌碼）
-python scripts/run_eda.py
+uv run python scripts/run_eda.py
 
 # 套用到其他台股類股（例如 2344 華邦電 + 記憶體 preset）
-python scripts/run_eda.py --symbol 2344.TW --sector memory
+uv run python scripts/run_eda.py --symbol 2344.TW --sector memory
 
 # 自訂任意同業清單（例如航運股）
-python scripts/run_eda.py --symbol 2603.TW --peers 2609.TW 2615.TW
+uv run python scripts/run_eda.py --symbol 2603.TW --peers 2609.TW 2615.TW
 ```
 
 ### 2. 執行規則型基準回測
 
 ```bash
-python scripts/run_baseline.py
+uv run python scripts/run_baseline.py
 ```
 
 ### 3. 執行 Walk-Forward / Online Learning 實驗與樣本外回測
 
 ```bash
 # 預設 2409.TW、core 11 欄特徵、10日與20日週期
-python scripts/run_ml_experiment.py --horizons 20 --tag baseline_20d
+uv run python scripts/run_ml_experiment.py --horizons 20 --tag baseline_20d
 
 # 加入籌碼面精選特徵（13 欄）
-python scripts/run_ml_experiment.py --feature-set core_chips --horizons 20 --tag chips_20d
+uv run python scripts/run_ml_experiment.py --feature-set core_chips --horizons 20 --tag chips_20d
 
 # 指定模型（可選: logistic, online_sgd, online_decay, tabpfn, hgb, rf, ensemble）
-python scripts/run_ml_experiment.py --horizons 20 --models logistic online_decay ensemble
+uv run python scripts/run_ml_experiment.py --horizons 20 --models logistic online_decay ensemble
 
 # 測試固定停損 / 移動停利 / 趨勢續抱保護
-python scripts/run_ml_experiment.py --horizons 20 --stop-loss 0.12 --trailing-stop 0.15 --trend-hold-ma 20
+uv run python scripts/run_ml_experiment.py --horizons 20 --stop-loss 0.12 --trailing-stop 0.15 --trend-hold-ma 20
 
 # 換股實驗（2344 華邦電）
-python scripts/run_ml_experiment.py --symbol 2344.TW --sector memory --horizons 20 --tag winbond_20d
+uv run python scripts/run_ml_experiment.py --symbol 2344.TW --sector memory --horizons 20 --tag winbond_20d
 ```
 
 ### 4. 執行單元測試
 
 ```bash
-python tests/test_backtest_and_data.py
+uv run python tests/test_backtest_and_data.py
 ```
 
 ---
